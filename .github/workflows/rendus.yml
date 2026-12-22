@@ -91,38 +91,29 @@ jobs:
             --path . -- --qa=ville_vues --morceaux=contexte --sortie=/tmp/sortie --largeur=1280 --hauteur=720 \
             --seulement="$VUE" > /tmp/rendu.log 2>&1 || true
           grep -c "SCRIPT ERROR" /tmp/rendu.log || true
-          ls -la /tmp/sortie
+          ls /tmp/sortie | wc -l
           cp /tmp/rendu.log "/tmp/sortie/journal_$VUE.txt"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rendu-${{ matrix.vue }}
-          path: /tmp/sortie
-          retention-days: 3
-
-  publier:
-    needs: rendu
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: /tmp/tout
-      - name: Publier dans la branche « rendus » du dépôt privé
+      # (dépôt public : rien n'est déposé comme « artefact », que tout le monde pourrait télécharger ; l'image va
+      # directement dans le dépôt privé)
+      - name: Publier l'image dans la branche « rendus » du dépôt privé
         env:
           JETON: ${{ secrets.VILLE3D_JETON }}
           LOT: ${{ github.event.inputs.lot }}
+          RUN: ${{ github.run_id }}
         run: |
           LOT=$(echo "$LOT" | tr -cd 'A-Za-z0-9_-')
-          D="$(date -u +%Y%m%d_%H%M)_${LOT:-lot}"
+          D="${LOT:-lot}_$RUN"
           git config --global user.name "usine-du-lycee"
           git config --global user.email "usine-du-lycee@users.noreply.github.com"
           git init -q /tmp/pub && cd /tmp/pub
           git remote add origin "https://x-access-token:${JETON}@github.com/${DEPOT_PRIVE}.git"
-          if git fetch -q --depth=1 origin rendus; then git checkout -q -B rendus FETCH_HEAD; else git checkout -q --orphan rendus; fi
-          mkdir -p "rendus/$D"
-          find /tmp/tout -name '*.png' -exec cp {} "rendus/$D/" \;
-          find /tmp/tout -name 'journal_*.txt' -exec sh -c 'tail -c 20000 "$1" > "rendus/'"$D"'/$(basename "$1")"' _ {} \;
-          ls "rendus/$D"
-          git add -A && git commit -qm "Rendus parallèles : lot $D" || exit 0
-          for i in 1 2 3; do git push -q origin rendus && break; sleep 15; git pull -q --rebase origin rendus || true; done
+          for i in 1 2 3 4 5 6; do
+            if git fetch -q --depth=1 origin rendus 2>/dev/null; then git checkout -q -f -B rendus FETCH_HEAD; else git checkout -q --orphan rendus; fi
+            mkdir -p "rendus/$D"
+            cp /tmp/sortie/*.png /tmp/sortie/journal_*.txt "rendus/$D/" 2>/dev/null || true
+            git add -A && git commit -qm "Rendus parallèles : $D" || exit 0
+            git push -q origin rendus 2>/dev/null && exit 0
+            git reset -q --hard; sleep $((10 + RANDOM % 20))
+          done
+          exit 1
