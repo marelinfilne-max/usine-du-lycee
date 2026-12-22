@@ -1,0 +1,128 @@
+# Rendus en parallèle (22/12/2026, demande du propriétaire : « triple la vitesse ») : chaque vue de la ville est
+# rendue sur sa propre machine GitHub (minutes illimitées pour un dépôt public), toutes en même temps, au lieu d'une
+# par une (20 min chacune) sur la machine de Claude. Le code et les modèles restent dans le dépôt privé Ville-3D
+# (lu avec le secret VILLE3D_JETON) ; les images sont publiées dans sa branche « rendus », dossier du lot.
+name: Rendus de la ville en parallèle
+
+on:
+  workflow_dispatch:
+    inputs:
+      vues:
+        description: "Identifiants des vues, séparés par des virgules (ex. cuisine_villa,salle_de_bain_villa)"
+        required: true
+        type: string
+      branche:
+        description: "Branche du dépôt privé à rendre"
+        default: main
+        type: string
+      lot:
+        description: "Nom du lot (dossier des images)"
+        default: lot
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DEPOT_PRIVE: marelinfilne-max/Ville-3D
+
+jobs:
+  liste:
+    runs-on: ubuntu-latest
+    outputs:
+      vues: ${{ steps.l.outputs.vues }}
+    steps:
+      - id: l
+        env:
+          VUES: ${{ github.event.inputs.vues }}
+        run: |
+          python3 -c "import json,os,re; v=[x.strip() for x in os.environ['VUES'].split(',') if re.fullmatch(r'[A-Za-z0-9_]+', x.strip())]; print('vues='+json.dumps(v[:20]))" >> "$GITHUB_OUTPUT"
+
+  rendu:
+    needs: liste
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        vue: ${{ fromJson(needs.liste.outputs.vues) }}
+    env:
+      GODOT: ${{ github.workspace }}/../outils/Godot_v4.4.1-stable_linux.x86_64
+    steps:
+      - name: Dépôt privé Ville-3D
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DEPOT_PRIVE }}
+          token: ${{ secrets.VILLE3D_JETON }}
+          ref: ${{ github.event.inputs.branche }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Place et mémoire
+        run: |
+          sudo -n rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo -n fallocate -l 10G /echange && sudo -n chmod 600 /echange && sudo -n mkswap -q /echange && sudo -n swapon /echange || true
+          free -h | head -3
+
+      - name: Outils (Godot 4.4.1, Vulkan logiciel, écran virtuel)
+        run: |
+          for i in 1 2 3 4; do
+            sudo -n apt-get update -qq -o Acquire::Retries=5 && \
+            sudo -n apt-get install -y -qq -o Acquire::Retries=5 mesa-vulkan-drivers xvfb libxkbcommon0 libgl1 unzip && break
+            sleep 30
+          done
+          mkdir -p "$(dirname "$GODOT")" && cd "$(dirname "$GODOT")"
+          curl -sSL --retry 8 --retry-all-errors --retry-delay 10 -o godot.zip \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+          unzip -qo godot.zip && chmod +x Godot_v4.4.1-stable_linux.x86_64 && "$GODOT" --version
+
+      - name: Import des modèles et textures
+        working-directory: lycee-spirit/godot
+        run: timeout 2400 "$GODOT" --headless --path . --import > /tmp/import.log 2>&1 || tail -20 /tmp/import.log
+
+      - name: Rendu de la vue
+        working-directory: lycee-spirit/godot
+        env:
+          VUE: ${{ matrix.vue }}
+        run: |
+          mkdir -p /tmp/sortie
+          VILLE_SANS_RAYONS_BOUTIQUES=1 timeout 5400 xvfb-run -a -s "-screen 0 1600x900x24" "$GODOT" --rendering-driver vulkan \
+            --path . -- --qa=ville_vues --morceaux=contexte --sortie=/tmp/sortie --largeur=1280 --hauteur=720 \
+            --seulement="$VUE" > /tmp/rendu.log 2>&1 || true
+          grep -c "SCRIPT ERROR" /tmp/rendu.log || true
+          ls -la /tmp/sortie
+          cp /tmp/rendu.log "/tmp/sortie/journal_$VUE.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rendu-${{ matrix.vue }}
+          path: /tmp/sortie
+          retention-days: 3
+
+  publier:
+    needs: rendu
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/tout
+      - name: Publier dans la branche « rendus » du dépôt privé
+        env:
+          JETON: ${{ secrets.VILLE3D_JETON }}
+          LOT: ${{ github.event.inputs.lot }}
+        run: |
+          LOT=$(echo "$LOT" | tr -cd 'A-Za-z0-9_-')
+          D="$(date -u +%Y%m%d_%H%M)_${LOT:-lot}"
+          git config --global user.name "usine-du-lycee"
+          git config --global user.email "usine-du-lycee@users.noreply.github.com"
+          git init -q /tmp/pub && cd /tmp/pub
+          git remote add origin "https://x-access-token:${JETON}@github.com/${DEPOT_PRIVE}.git"
+          if git fetch -q --depth=1 origin rendus; then git checkout -q -B rendus FETCH_HEAD; else git checkout -q --orphan rendus; fi
+          mkdir -p "rendus/$D"
+          find /tmp/tout -name '*.png' -exec cp {} "rendus/$D/" \;
+          find /tmp/tout -name 'journal_*.txt' -exec sh -c 'tail -c 20000 "$1" > "rendus/'"$D"'/$(basename "$1")"' _ {} \;
+          ls "rendus/$D"
+          git add -A && git commit -qm "Rendus parallèles : lot $D" || exit 0
+          for i in 1 2 3; do git push -q origin rendus && break; sleep 15; git pull -q --rebase origin rendus || true; done
