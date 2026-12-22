@@ -44,6 +44,7 @@ jobs:
           [ -n "$JETON" ] || { echo "Il manque le secret VILLE3D_JETON (Settings > Secrets and variables > Actions)"; exit 1; }
 
       - name: Dépôt privé Ville-3D (code du lycée et de l'usine)
+        id: prive
         uses: actions/checkout@v4
         with:
           repository: ${{ env.DEPOT_PRIVE }}
@@ -116,7 +117,7 @@ jobs:
           [ "$code" = 0 ] || [ "$code" = 10 ]
 
       - name: Publier le rapport (branche usine du dépôt privé)
-        if: always()
+        if: always() && steps.prive.outcome == 'success'
         run: |
           git config --global user.name "usine-du-lycee"
           git config --global user.email "usine-du-lycee@users.noreply.github.com"
