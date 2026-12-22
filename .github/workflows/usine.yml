@@ -1,0 +1,138 @@
+# Usine du lycée, relais public : ce dépôt public ne contient que ce fichier et son mode d'emploi. Les minutes de
+# GitHub sont illimitées pour un dépôt public : l'usine y tourne 24 h sur 24, en relais (chaque passage lance le
+# suivant). Le code, les modèles et les rapports restent dans le dépôt privé Ville-3D : chaque passage le lit avec le
+# jeton VILLE3D_JETON (secret de ce dépôt, jamais en clair) et y publie son rapport (branche « usine »).
+# Demande du propriétaire du 22/12/2026 : « l'usine ne peut s'arrêter ».
+name: Usine du lycée (relais public)
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"      # filet : relance la chaîne si elle s'est arrêtée
+  workflow_dispatch:
+    inputs:
+      relais:
+        description: "Passage lancé par le passage précédent"
+        type: boolean
+        default: false
+      complet:
+        description: "Chaîne complète du lycée (build, export, Godot, couverture, contrôles, objets)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: usine
+  cancel-in-progress: false
+
+env:
+  DEPOT_PRIVE: marelinfilne-max/Ville-3D
+
+jobs:
+  usine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GODOT: ${{ github.workspace }}/../outils/Godot_v4.4.1-stable_linux.x86_64
+    steps:
+      - name: Jeton présent
+        env:
+          JETON: ${{ secrets.VILLE3D_JETON }}
+        run: |
+          [ -n "$JETON" ] || { echo "Il manque le secret VILLE3D_JETON (Settings > Secrets and variables > Actions)"; exit 1; }
+
+      - name: Dépôt privé Ville-3D (code du lycée et de l'usine)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DEPOT_PRIVE }}
+          token: ${{ secrets.VILLE3D_JETON }}
+          ref: main
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Place et mémoire (la chaîne complète du dimanche faisait tomber la machine)
+        run: |
+          sudo -n rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift 2>/dev/null || true
+          if sudo -n fallocate -l 10G /usine_echange 2>/dev/null; then
+            sudo -n chmod 600 /usine_echange && sudo -n mkswap -q /usine_echange && sudo -n swapon /usine_echange || true
+          fi
+          df -h / | tail -1; free -h | head -3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Outils (Blender 5.2.2 en module, Godot 4.4.1)
+        run: |
+          # (une panne passagère du réseau ne doit plus arrêter la chaîne : chaque téléchargement est repris)
+          if [ -n "${{ '' }}" ] && python3 -c "import bpy, scipy, shapely, skimage" 2>/dev/null && [ -x "$GODOT" ]; then
+            echo "outils déjà installés sur la machine du propriétaire"; exit 0
+          fi
+          if sudo -n true 2>/dev/null; then              # (machine du propriétaire sans sudo libre : bibliothèques déjà posées)
+            for i in 1 2 3 4; do
+              sudo -n apt-get update -qq -o Acquire::Retries=5 && \
+              sudo -n apt-get install -y -qq -o Acquire::Retries=5 libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 unzip && break
+              echo "apt : nouvel essai dans 30 s ($i)"; sleep 30
+            done
+          fi
+          for i in 1 2 3; do
+            pip install -q --retries 8 --timeout 60 bpy==5.2.2 numpy scipy shapely scikit-image pillow && break
+            echo "pip : nouvel essai dans 30 s ($i)"; sleep 30
+          done
+          mkdir -p "$(dirname "$GODOT")" && cd "$(dirname "$GODOT")"
+          [ -x "$GODOT" ] || { curl -sSL --retry 8 --retry-all-errors --retry-delay 10 -o godot.zip \
+              https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip \
+            && unzip -qo godot.zip && chmod +x Godot_v4.4.1-stable_linux.x86_64; }
+          "$GODOT" --version
+
+      - name: Historique de l'usine (branche usine du dépôt privé)
+        run: |
+          git fetch -q --depth=1 origin +refs/heads/usine:refs/remotes/origin/usine || exit 0
+          mkdir -p lycee-spirit/renders/usine
+          for f in historique.json variantes_valides.json banc_cumul.json historique_verdicts.json \
+                   catalogue_certifie.json integrite.json historique_collisions.json historique_bugs.json; do
+            git show "origin/usine:lycee-spirit/renders/usine/$f" > "lycee-spirit/renders/usine/$f" 2>/dev/null || rm -f "lycee-spirit/renders/usine/$f"
+          done
+
+      - name: Usine
+        id: usine
+        working-directory: lycee-spirit
+        continue-on-error: true
+        run: |
+          OPTS="--banc=60 --props=8 --minutes=20"
+          if [ "${{ github.event.inputs.complet }}" = "true" ] || { [ "$(date -u +%u)" = 7 ] && [ "$(date -u +%H)" = 03 ]; }; then
+            OPTS="$OPTS --complet"
+          fi
+          # le Photographe : au premier passage de chaque jour (après 6 h UTC) et à chaque lancement à la main
+          if [ "${{ github.event.inputs.relais }}" != "true" ] || [ "$(date -u +%H)" = 06 ]; then
+            OPTS="$OPTS --photos"
+          fi
+          code=0
+          python3 tools/usine/usine.py $OPTS || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 10 ]
+
+      - name: Publier le rapport (branche usine du dépôt privé)
+        if: always()
+        run: |
+          git config --global user.name "usine-du-lycee"
+          git config --global user.email "usine-du-lycee@users.noreply.github.com"
+          rm -rf /tmp/pub && git worktree add -q -f /tmp/pub origin/usine 2>/dev/null || { mkdir -p /tmp/pub && cd /tmp/pub && git init -q; }
+          cd /tmp/pub && git checkout -q -B usine
+          mkdir -p lycee-spirit/renders/qa lycee-spirit/docs
+          rm -rf lycee-spirit/renders/usine
+          cp -r "$GITHUB_WORKSPACE/lycee-spirit/renders/usine" lycee-spirit/renders/ 2>/dev/null || true
+          cp -r "$GITHUB_WORKSPACE/lycee-spirit/renders/ville" lycee-spirit/renders/ 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE"/lycee-spirit/renders/qa/*.json lycee-spirit/renders/qa/ 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE"/lycee-spirit/docs/USINE.md "$GITHUB_WORKSPACE"/lycee-spirit/docs/ESPIONS.md lycee-spirit/docs/ 2>/dev/null || true
+          git add -A && git commit -qm "Usine : rapport du $(date -u '+%d/%m/%Y %H:%M') UTC (relais public)" || exit 0
+          cd "$GITHUB_WORKSPACE" && git -C /tmp/pub push -q origin usine:usine || { sleep 20; git -C /tmp/pub pull -q --rebase origin usine && git -C /tmp/pub push -q origin usine:usine; }
+
+      - name: Relais (la production ne s'arrête pas)
+        if: steps.usine.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run usine.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" -f relais=true
