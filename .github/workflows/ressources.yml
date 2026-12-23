@@ -1,0 +1,109 @@
+# Ressources libres (23/12/2026) : textures et modèles CC0 de Poly Haven (polyhaven.com, licence CC0), téléchargés
+# ici parce que la machine de Claude ne peut pas joindre leur site, puis déposés dans la branche « ressources » du
+# dépôt privé Ville-3D. mode=index : la liste du catalogue ; mode=telecharger : les fichiers des actifs donnés.
+name: Ressources libres (Poly Haven)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "index ou telecharger"
+        default: index
+        type: string
+      actifs:
+        description: "Identifiants Poly Haven séparés par des virgules"
+        default: ""
+        type: string
+      taille:
+        description: "Résolution (1k, 2k, 4k)"
+        default: 2k
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DEPOT_PRIVE: marelinfilne-max/Ville-3D
+
+jobs:
+  ressources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Téléchargement
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          ACTIFS: ${{ github.event.inputs.actifs }}
+          TAILLE: ${{ github.event.inputs.taille }}
+        run: |
+          mkdir -p /tmp/sortie/polyhaven
+          cat > /tmp/ph.py <<'PY'
+          import json, os, re, sys, time, urllib.request
+          UA = {"User-Agent": "ville-3d-ressources"}
+          def get(url):
+              for i in range(5):
+                  try:
+                      return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120).read()
+                  except Exception as e:
+                      print("nouvel essai", url, e); time.sleep(5 + 5 * i)
+              raise SystemExit("échec " + url)
+          out = "/tmp/sortie/polyhaven"
+          mode = os.environ.get("MODE", "index")
+          taille = re.sub(r"[^0-9k]", "", os.environ.get("TAILLE", "2k")) or "2k"
+          if mode == "index":
+              idx = {}
+              for t in ("textures", "models", "hdris"):
+                  d = json.loads(get(f"https://api.polyhaven.com/assets?t={t}"))
+                  for k, v in d.items():
+                      idx[k] = {"type": t, "nom": v.get("name"), "categories": v.get("categories"), "tags": v.get("tags"),
+                                "dims": v.get("dimensions")}
+              open(f"{out}/index.json", "w").write(json.dumps(idx, indent=0, ensure_ascii=False))
+              print(len(idx), "actifs")
+              sys.exit(0)
+          ids = [a.strip() for a in os.environ.get("ACTIFS", "").split(",") if re.fullmatch(r"[A-Za-z0-9_\-]+", a.strip())]
+          for a in ids[:60]:
+              f = json.loads(get(f"https://api.polyhaven.com/files/{a}"))
+              d = f"{out}/{a}"
+              os.makedirs(d, exist_ok=True)
+              if "gltf" in f:                      # modèle : le gltf, son .bin et ses textures
+                  g = f["gltf"].get(taille) or f["gltf"][sorted(f["gltf"])[0]]
+                  g = g["gltf"]
+                  open(f"{d}/{a}.gltf", "wb").write(get(g["url"]))
+                  for rel, inc in g.get("include", {}).items():
+                      p = os.path.normpath(f"{d}/{rel}")
+                      if not p.startswith(d):
+                          continue
+                      os.makedirs(os.path.dirname(p), exist_ok=True)
+                      open(p, "wb").write(get(inc["url"]))
+              elif "hdri" in f:
+                  h = f["hdri"].get(taille) or f["hdri"]["1k"]
+                  open(f"{d}/{a}_{taille}.hdr", "wb").write(get(h["hdr"]["url"]))
+              else:                                # texture : couleur, normale GL, rugosité, AO, déplacement
+                  for carte in ("Diffuse", "nor_gl", "Rough", "AO", "Displacement", "arm"):
+                      if carte in f and taille in f[carte]:
+                          v = f[carte][taille]
+                          fmt = "jpg" if "jpg" in v else ("png" if "png" in v else None)
+                          if fmt:
+                              open(f"{d}/{a}_{carte}_{taille}.{fmt}", "wb").write(get(v[fmt]["url"]))
+              open(f"{d}/LICENCE.txt", "w").write(f"{a} : Poly Haven, https://polyhaven.com/a/{a} — licence CC0\n")
+              print("ok", a, os.listdir(d))
+          PY
+          python3 /tmp/ph.py
+          du -sh /tmp/sortie
+
+      - name: Déposer dans la branche « ressources » du dépôt privé
+        env:
+          JETON: ${{ secrets.VILLE3D_JETON }}
+        run: |
+          git config --global user.name "usine-du-lycee"
+          git config --global user.email "usine-du-lycee@users.noreply.github.com"
+          git init -q /tmp/pub && cd /tmp/pub
+          git remote add origin "https://x-access-token:${JETON}@github.com/${DEPOT_PRIVE}.git"
+          for i in 1 2 3 4 5 6; do
+            if git fetch -q --depth=1 origin ressources 2>/dev/null; then git checkout -q -f -B ressources FETCH_HEAD; else git checkout -q --orphan ressources; fi
+            cp -r /tmp/sortie/polyhaven .
+            git add -A && git commit -qm "Ressources Poly Haven (CC0)" || exit 0
+            git push -q origin ressources 2>/dev/null && exit 0
+            git reset -q --hard; sleep $((10 + RANDOM % 20))
+          done
+          exit 1
