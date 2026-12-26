@@ -1,0 +1,135 @@
+# Jeu Windows (26/12/2026). Le propriétaire a demandé : « je veux voir enfin le lycée de moi-même ».
+# La machine de GitHub exporte le jeu pour Windows et le dépose dans une « release » du dépôt PRIVÉ Ville-3D, jamais
+# ici, puisque ce dépôt-ci est public. Le propriétaire le télécharge depuis la page des releases de Ville-3D, connecté
+# à son compte. Le code et les modèles sont lus avec le secret VILLE3D_JETON, comme pour les rendus.
+name: Jeu Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: "Branche du dépôt privé à exporter"
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DEPOT_PRIVE: marelinfilne-max/Ville-3D
+
+jobs:
+  exporter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GODOT: ${{ github.workspace }}/../outils/Godot_v4.4.1-stable_linux.x86_64
+    steps:
+      - name: Place et mémoire
+        run: |
+          sudo -n rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo -n fallocate -l 8G /echange && sudo -n chmod 600 /echange && sudo -n mkswap -q /echange && sudo -n swapon /echange || true
+          df -h / | tail -1
+          free -h | head -2
+
+      - name: Dépôt privé Ville-3D
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DEPOT_PRIVE }}
+          token: ${{ secrets.VILLE3D_JETON }}
+          ref: ${{ github.event.inputs.branche }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Godot 4.4.1 et ses modèles d'export
+        run: |
+          mkdir -p "$(dirname "$GODOT")" && cd "$(dirname "$GODOT")"
+          curl -sSL --retry 8 --retry-all-errors --retry-delay 10 -o godot.zip \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+          unzip -qo godot.zip && chmod +x Godot_v4.4.1-stable_linux.x86_64 && rm -f godot.zip
+          curl -sSL --retry 8 --retry-all-errors --retry-delay 10 -o modeles.tpz \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz
+          D=~/.local/share/godot/export_templates/4.4.1.stable
+          mkdir -p "$D" /tmp/modeles && unzip -qo modeles.tpz -d /tmp/modeles && mv /tmp/modeles/templates/* "$D"/ && rm -rf modeles.tpz /tmp/modeles
+          ls "$D" | grep -i windows
+
+      - name: Préparer le projet pour l'export
+        working-directory: lycee-spirit/godot
+        run: |
+          # Les textures de la ville sont lues brutes au chargement. Le chemin « res:// » se lit dans le paquet du jeu
+          # exporté, mais pas son chemin disque globalisé : on retire globalize_path autour de ces chargements, dans
+          # cette copie seulement.
+          grep -rl --include=*.gd 'Image.load_from_file(ProjectSettings.globalize_path(' . | while read -r f; do
+            sed -i 's/Image\.load_from_file(ProjectSettings\.globalize_path(/Image.load_from_file((/g' "$f"; echo "chargement corrigé : $f"
+          done
+          printf '%s\n' \
+            '[preset.0]' \
+            '' \
+            'name="Windows Desktop"' \
+            'platform="Windows Desktop"' \
+            'runnable=true' \
+            'dedicated_server=false' \
+            'custom_features=""' \
+            'export_filter="all_resources"' \
+            'include_filter="*.json, *.txt, *.csv, *.jpg, *.jpeg, *.png, *.webp, *.hdr, *.exr"' \
+            'exclude_filter=""' \
+            'export_path=""' \
+            '' \
+            '[preset.0.options]' \
+            '' \
+            'binary_format/embed_pck=false' \
+            'texture_format/s3tc_bptc=true' \
+            'texture_format/etc2_astc=false' \
+            'binary_format/architecture="x86_64"' \
+            'application/modify_resources=false' \
+            'application/product_name="Lycée Spirit"' \
+            'application/file_description="Lycée Spirit"' > export_presets.cfg
+
+      - name: Import des modèles et des textures
+        working-directory: lycee-spirit/godot
+        run: timeout 4200 "$GODOT" --headless --path . --import > /tmp/import.log 2>&1 || tail -20 /tmp/import.log
+
+      - name: Export Windows
+        working-directory: lycee-spirit/godot
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/../jeu/LyceeSpirit"
+          timeout 5400 "$GODOT" --headless --path . --export-release "Windows Desktop" \
+            "$GITHUB_WORKSPACE/../jeu/LyceeSpirit/LyceeSpirit.exe" > /tmp/export.log 2>&1 || true
+          grep -E "ERROR|error" /tmp/export.log | head -20 || true
+          ls -la "$GITHUB_WORKSPACE/../jeu/LyceeSpirit"
+          test -s "$GITHUB_WORKSPACE/../jeu/LyceeSpirit/LyceeSpirit.exe" && test -s "$GITHUB_WORKSPACE/../jeu/LyceeSpirit/LyceeSpirit.pck"
+
+      - name: Archive (en volumes de 1,9 Go si elle est plus grosse que la limite des releases)
+        run: |
+          cd "$GITHUB_WORKSPACE/../jeu"
+          printf '%s\r\n' \
+            'Lycée Spirit pour Windows' \
+            '' \
+            'Lancez LyceeSpirit.exe (double-clic). Le fichier LyceeSpirit.pck doit rester dans le même dossier.' \
+            'Il faut une carte graphique compatible Vulkan et au moins 16 Go de mémoire : le lycée et la ville sont grands.' \
+            'Si Windows affiche « Windows a protégé votre ordinateur », cliquez sur « Informations complémentaires » puis « Exécuter quand même » :' \
+            'le jeu n''est pas signé, il a été fabriqué par l''usine du lycée.' > LyceeSpirit/LISEZ-MOI.txt
+          7z a -mx=5 -v1900m LyceeSpirit_Windows.7z LyceeSpirit > /dev/null
+          ls -la LyceeSpirit_Windows.7z*
+
+      - name: Déposer dans une release du dépôt privé
+        env:
+          JETON: ${{ secrets.VILLE3D_JETON }}
+          BRANCHE: ${{ github.event.inputs.branche }}
+        run: |
+          cd "$GITHUB_WORKSPACE/../jeu"
+          TAG="jeu-windows-$(date -u +%Y%m%d-%H%M)"
+          CORPS="Jeu Windows exporté par l'usine depuis la branche $BRANCHE. Téléchargez tous les fichiers LyceeSpirit_Windows.7z.*, ouvrez le .001 avec 7-Zip (gratuit) et extrayez-le, puis lancez LyceeSpirit.exe."
+          python3 - "$TAG" "$BRANCHE" "$CORPS" > /tmp/release.json <<'PY'
+          import json, sys
+          tag, branche, corps = sys.argv[1:4]
+          print(json.dumps({"tag_name": tag, "target_commitish": branche, "name": "Lycée Spirit pour Windows (" + tag + ")",
+                            "body": corps, "draft": False, "prerelease": True}))
+          PY
+          ID=$(curl -sS -X POST -H "Authorization: Bearer $JETON" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$DEPOT_PRIVE/releases" --data @/tmp/release.json | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')
+          for f in LyceeSpirit_Windows.7z*; do
+            curl -sS -X POST -H "Authorization: Bearer $JETON" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$f" "https://uploads.github.com/repos/$DEPOT_PRIVE/releases/$ID/assets?name=$f" > /dev/null && echo "déposé : $f"
+          done
+          echo "Release $TAG publiée dans le dépôt privé."
