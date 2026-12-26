@@ -108,7 +108,7 @@ jobs:
             'Lancez LyceeSpirit.exe (double-clic). Le fichier LyceeSpirit.pck doit rester dans le même dossier.' \
             'Il faut une carte graphique compatible Vulkan et au moins 16 Go de mémoire : le lycée et la ville sont grands.' \
             'Si Windows affiche « Windows a protégé votre ordinateur », cliquez sur « Informations complémentaires » puis « Exécuter quand même » :' \
-            'le jeu n''est pas signé, il a été fabriqué par l''usine du lycée.' > LyceeSpirit/LISEZ-MOI.txt
+            'le jeu n’est pas signé, il a été fabriqué par l’usine du lycée.' > LyceeSpirit/LISEZ-MOI.txt
           7z a -mx=5 -v1900m LyceeSpirit_Windows.7z LyceeSpirit > /dev/null
           ls -la LyceeSpirit_Windows.7z*
 
